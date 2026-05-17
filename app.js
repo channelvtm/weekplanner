@@ -1,21 +1,41 @@
+// ── Firebase Config ──
+const firebaseConfig = {
+  apiKey: "AIzaSyCFiorRvtiZH9Xrp0myBnhXlcLv7IXQekY",
+  authDomain: "weekplanner-8c56b.firebaseapp.com",
+  projectId: "weekplanner-8c56b",
+  storageBucket: "weekplanner-8c56b.firebasestorage.app",
+  messagingSenderId: "19567389985",
+  appId: "1:19567389985:web:dae30383345e8103bc2260"
+};
+
+firebase.initializeApp(firebaseConfig);
+const auth = firebase.auth();
+const db = firebase.firestore();
+
+// ── Constants ──
 const COLORS = ['#91918e','#64948f','#548bb5','#9065b0','#c4554d','#d9730d','#cb912f','#448361'];
-const DAY_NAMES = ['Lun','Mar','Mié','Jue','Vie','Sáb','Dom'];
-const DAY_FULL = ['Lunes','Martes','Miércoles','Jueves','Viernes','Sábado','Domingo'];
+const DAY_NAMES = ['Lun','Mar','Mie','Jue','Vie','Sab','Dom'];
 const MONTH_NAMES = ['Enero','Febrero','Marzo','Abril','Mayo','Junio','Julio','Agosto','Septiembre','Octubre','Noviembre','Diciembre'];
 
 function parseColor(c) {
+  if (!c) return [145, 145, 142];
   if (c.startsWith('#')) return [parseInt(c.slice(1,3),16), parseInt(c.slice(3,5),16), parseInt(c.slice(5,7),16)];
   const m = c.match(/(\d+)/g);
   return m ? m.map(Number) : [145, 145, 142];
 }
 
+// ── State ──
 let currentWeekStart = getMonday(new Date());
-let tasks = JSON.parse(localStorage.getItem('wp_tasks') || '{}');
+let tasks = {};
 let editingTask = null;
 let editingDate = null;
 let draggedTask = null;
 let draggedFrom = null;
+let currentUser = null;
+let isOffline = false;
+let saveTimeout = null;
 
+// ── Date helpers ──
 function getMonday(d) {
   const date = new Date(d);
   const day = date.getDay();
@@ -32,10 +52,54 @@ function dateKey(d) {
   return `${y}-${m}-${day}`;
 }
 
+// ── Data persistence ──
 function save() {
+  // Always save to localStorage as cache
   localStorage.setItem('wp_tasks', JSON.stringify(tasks));
+
+  // If logged in, sync to Firestore (debounced)
+  if (currentUser && !isOffline) {
+    clearTimeout(saveTimeout);
+    saveTimeout = setTimeout(() => saveToFirestore(), 500);
+  }
 }
 
+async function saveToFirestore() {
+  if (!currentUser) return;
+  try {
+    const ref = db.collection('users').doc(currentUser.uid);
+    await ref.set({ tasks, updatedAt: firebase.firestore.FieldValue.serverTimestamp() }, { merge: true });
+  } catch (e) {
+    console.warn('Firestore save failed, using local cache:', e);
+  }
+}
+
+async function loadFromFirestore() {
+  if (!currentUser) return;
+  try {
+    const doc = await db.collection('users').doc(currentUser.uid).get();
+    if (doc.exists && doc.data().tasks) {
+      tasks = doc.data().tasks;
+      localStorage.setItem('wp_tasks', JSON.stringify(tasks));
+    } else {
+      // First login — upload local tasks if any
+      const local = JSON.parse(localStorage.getItem('wp_tasks') || '{}');
+      if (Object.keys(local).length > 0) {
+        tasks = local;
+        saveToFirestore();
+      }
+    }
+  } catch (e) {
+    console.warn('Firestore load failed, using local cache:', e);
+    tasks = JSON.parse(localStorage.getItem('wp_tasks') || '{}');
+  }
+}
+
+function loadLocal() {
+  tasks = JSON.parse(localStorage.getItem('wp_tasks') || '{}');
+}
+
+// ── Recurring tasks ──
 function generateRecurring() {
   const allTasks = Object.values(tasks).flat();
   const end = new Date(currentWeekStart);
@@ -74,6 +138,7 @@ function generateRecurring() {
   save();
 }
 
+// ── Render ──
 function render() {
   const grid = document.getElementById('weekGrid');
   grid.innerHTML = '';
@@ -95,7 +160,7 @@ function render() {
       header.innerHTML = `<span>${DAY_NAMES[i]}</span><span class="day-num">${d.getDate()}</span>`;
     } else {
       key = 'someday';
-      header.innerHTML = `<span class="day-num">Algún día</span>`;
+      header.innerHTML = `<span class="day-num">Algun dia</span>`;
     }
 
     col.appendChild(header);
@@ -148,7 +213,6 @@ function createTaskCard(task, dateKey) {
     document.querySelectorAll('.drag-over').forEach(el => el.classList.remove('drag-over'));
   });
 
-  // Touch drag support
   let touchTimeout;
   card.addEventListener('touchstart', e => {
     touchTimeout = setTimeout(() => {
@@ -158,11 +222,11 @@ function createTaskCard(task, dateKey) {
     }, 300);
   }, { passive: true });
 
-  card.addEventListener('touchend', () => {
+  card.addEventListener('touchend', (e) => {
     clearTimeout(touchTimeout);
     card.classList.remove('dragging');
     if (draggedTask) {
-      const touch = event.changedTouches[0];
+      const touch = e.changedTouches[0];
       const el = document.elementFromPoint(touch.clientX, touch.clientY);
       const col = el?.closest('.day-column');
       if (col && col.dataset.date) {
@@ -228,11 +292,7 @@ function setupDropZone(col, key) {
     e.dataTransfer.dropEffect = 'move';
     col.classList.add('drag-over');
   });
-
-  col.addEventListener('dragleave', () => {
-    col.classList.remove('drag-over');
-  });
-
+  col.addEventListener('dragleave', () => col.classList.remove('drag-over'));
   col.addEventListener('drop', e => {
     e.preventDefault();
     col.classList.remove('drag-over');
@@ -255,22 +315,17 @@ function moveTask(task, fromKey, toKey) {
   render();
 }
 
+// ── Modal ──
 function openModal(task, date) {
   editingTask = task;
   editingDate = date;
 
-  const modal = document.getElementById('taskModal');
-  const titleEl = document.getElementById('modalTitle');
-  const input = document.getElementById('taskInput');
+  document.getElementById('modalTitle').textContent = task ? 'Editar tarea' : 'Nueva tarea';
+  document.getElementById('taskInput').value = task ? task.name : '';
+  document.getElementById('recurSelect').value = task?.recur || 'none';
+  document.getElementById('deleteTask').style.display = task ? '' : 'none';
+
   const colorPicker = document.getElementById('colorPicker');
-  const recurSelect = document.getElementById('recurSelect');
-  const deleteBtn = document.getElementById('deleteTask');
-
-  titleEl.textContent = task ? 'Editar tarea' : 'Nueva tarea';
-  input.value = task ? task.name : '';
-  recurSelect.value = task?.recur || 'none';
-  deleteBtn.style.display = task ? '' : 'none';
-
   colorPicker.innerHTML = '';
   const selectedColor = task?.color || COLORS[0];
   COLORS.forEach(c => {
@@ -285,9 +340,8 @@ function openModal(task, date) {
   });
 
   renderSubtasks(task?.subtasks || []);
-
-  modal.classList.remove('hidden');
-  setTimeout(() => input.focus(), 100);
+  document.getElementById('taskModal').classList.remove('hidden');
+  setTimeout(() => document.getElementById('taskInput').focus(), 100);
 }
 
 function renderSubtasks(subtasks) {
@@ -319,7 +373,6 @@ function renderSubtasks(subtasks) {
     item.appendChild(rm);
     list.appendChild(item);
   });
-
   list._subtasks = subtasks;
 }
 
@@ -350,11 +403,7 @@ function saveCurrentTask() {
   } else {
     const newTask = {
       id: crypto.randomUUID(),
-      name,
-      color,
-      completed: false,
-      subtasks,
-      recur,
+      name, color, completed: false, subtasks, recur,
       date: editingDate
     };
     if (!tasks[editingDate]) tasks[editingDate] = [];
@@ -378,7 +427,6 @@ function updateWeekLabel() {
   const end = new Date(currentWeekStart);
   end.setDate(end.getDate() + 6);
   const label = document.getElementById('weekLabel');
-
   if (currentWeekStart.getMonth() === end.getMonth()) {
     label.textContent = `${currentWeekStart.getDate()} - ${end.getDate()} ${MONTH_NAMES[end.getMonth()]} ${end.getFullYear()}`;
   } else {
@@ -392,7 +440,94 @@ function navigateWeek(offset) {
   render();
 }
 
-// Events
+// ── Auth UI ──
+function showLogin() {
+  document.getElementById('loginScreen').classList.remove('hidden');
+  document.getElementById('app').classList.add('hidden');
+}
+
+function showApp() {
+  document.getElementById('loginScreen').classList.add('hidden');
+  document.getElementById('app').classList.remove('hidden');
+
+  const userBtn = document.getElementById('userBtn');
+  if (currentUser) {
+    if (currentUser.photoURL) {
+      userBtn.style.backgroundImage = `url(${currentUser.photoURL})`;
+      userBtn.style.backgroundSize = 'cover';
+      userBtn.textContent = '';
+    } else {
+      userBtn.textContent = currentUser.displayName?.[0] || '?';
+    }
+    document.getElementById('userName').textContent = currentUser.displayName || 'Usuario';
+    document.getElementById('userEmail').textContent = currentUser.email || '';
+    const avatar = document.getElementById('userAvatar');
+    if (currentUser.photoURL) {
+      avatar.src = currentUser.photoURL;
+      avatar.style.display = '';
+    } else {
+      avatar.style.display = 'none';
+    }
+  } else {
+    userBtn.textContent = '?';
+    userBtn.style.backgroundImage = '';
+  }
+
+  generateRecurring();
+  render();
+}
+
+function toggleUserMenu() {
+  const menu = document.getElementById('userMenu');
+  menu.classList.toggle('hidden');
+}
+
+// ── Auth ──
+async function loginWithGoogle() {
+  try {
+    const provider = new firebase.auth.GoogleAuthProvider();
+    await auth.signInWithPopup(provider);
+  } catch (e) {
+    console.error('Login failed:', e);
+    if (e.code === 'auth/popup-blocked') {
+      // Fallback to redirect
+      const provider = new firebase.auth.GoogleAuthProvider();
+      auth.signInWithRedirect(provider);
+    }
+  }
+}
+
+function useOffline() {
+  isOffline = true;
+  currentUser = null;
+  loadLocal();
+  showApp();
+}
+
+async function logout() {
+  await auth.signOut();
+  currentUser = null;
+  isOffline = false;
+  tasks = {};
+  document.getElementById('userMenu').classList.add('hidden');
+  showLogin();
+}
+
+// ── Auth state listener ──
+auth.onAuthStateChanged(async (user) => {
+  if (user) {
+    currentUser = user;
+    isOffline = false;
+    await loadFromFirestore();
+    showApp();
+  } else if (!isOffline) {
+    showLogin();
+  }
+});
+
+// ── Events ──
+document.getElementById('googleLogin').addEventListener('click', loginWithGoogle);
+document.getElementById('offlineBtn').addEventListener('click', useOffline);
 document.getElementById('prevWeek').addEventListener('click', () => navigateWeek(-1));
 document.getElementById('nextWeek').addEventListener('click', () => navigateWeek(1));
 document.getElementById('todayBtn').addEventListener('click', () => {
@@ -404,6 +539,17 @@ document.getElementById('modalClose').addEventListener('click', closeModal);
 document.getElementById('saveTask').addEventListener('click', saveCurrentTask);
 document.getElementById('deleteTask').addEventListener('click', deleteCurrentTask);
 document.querySelector('.modal-backdrop')?.addEventListener('click', closeModal);
+document.getElementById('userBtn').addEventListener('click', toggleUserMenu);
+document.getElementById('logoutBtn').addEventListener('click', logout);
+
+// Close user menu when clicking outside
+document.addEventListener('click', e => {
+  const menu = document.getElementById('userMenu');
+  const btn = document.getElementById('userBtn');
+  if (!menu.classList.contains('hidden') && !menu.contains(e.target) && !btn.contains(e.target)) {
+    menu.classList.add('hidden');
+  }
+});
 
 document.getElementById('addSubtaskBtn').addEventListener('click', () => {
   const input = document.getElementById('subtaskInput');
@@ -429,29 +575,22 @@ document.addEventListener('keydown', e => {
   if (e.key === 'Escape') closeModal();
 });
 
-// Theme toggle
+// ── Theme toggle ──
 function applyTheme(theme) {
   document.documentElement.dataset.theme = theme;
-  const btn = document.getElementById('themeToggle');
-  btn.textContent = theme === 'dark' ? '☀️' : '🌙';
+  document.getElementById('themeToggle').textContent = theme === 'dark' ? '☀️' : '🌙';
   localStorage.setItem('wp_theme', theme);
 }
 
 document.getElementById('themeToggle').addEventListener('click', () => {
   const current = document.documentElement.dataset.theme || 'light';
-  const next = current === 'dark' ? 'light' : 'dark';
-  applyTheme(next);
+  applyTheme(current === 'dark' ? 'light' : 'dark');
   render();
 });
 
-// Init theme
 applyTheme(localStorage.getItem('wp_theme') || 'light');
 
-// PWA
+// ── PWA ──
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('sw.js').catch(() => {});
 }
-
-// Init
-generateRecurring();
-render();
