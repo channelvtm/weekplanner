@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="theme-color" content="#ffffff">
+  <title>WeekPlanner</title>
+  <link rel="manifest" href="manifest.json">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="style.css?v=7">
+</head>
+<body>
+  <header>
+    <button id="prevWeek" aria-label="Semana anterior">&#8249;</button>
+    <h1 id="weekLabel"></h1>
+    <button id="nextWeek" aria-label="Semana siguiente">&#8250;</button>
+    <button id="todayBtn" class="today-btn">Hoy</button>
+    <button id="themeToggle" class="theme-toggle" aria-label="Cambiar tema"></button>
+  </header>
+  <main id="weekGrid"></main>
+
+  <div id="taskModal" class="modal hidden">
+    <div class="modal-backdrop"></div>
+    <div class="modal-content">
+      <div class="modal-header">
+        <h2 id="modalTitle">Editar tarea</h2>
+        <button class="modal-close" id="modalClose">&times;</button>
+      </div>
+      <div class="modal-body">
+        <input type="text" id="taskInput" placeholder="Nombre de la tarea" autocomplete="off">
+        <div class="color-picker" id="colorPicker"></div>
+        <div class="section-label">Subtareas</div>
+        <div id="subtaskList"></div>
+        <div class="add-subtask">
+          <input type="text" id="subtaskInput" placeholder="Añadir subtarea..." autocomplete="off">
+          <button id="addSubtaskBtn">+</button>
+        </div>
+        <div class="section-label">Repetir</div>
+        <select id="recurSelect">
+          <option value="none">No repetir</option>
+          <option value="daily">Cada día</option>
+          <option value="weekly">Cada semana</option>
+          <option value="biweekly">Cada 2 semanas</option>
+          <option value="monthly">Cada mes</option>
+        </select>
+      </div>
+      <div class="modal-footer">
+        <button id="deleteTask" class="btn-danger">Eliminar</button>
+        <button id="saveTask" class="btn-primary">Guardar</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="app.js?v=7"></script>
+</body>
+</html>
